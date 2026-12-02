@@ -133,6 +133,29 @@ describe("getLockupChannelImages", () => {
   });
 });
 
+/**
+ * The watch page's related videos: the author's name isn't linked (the
+ * channel is on the avatar), and the stats are abbreviated.
+ */
+const relatedVideo = lockup({
+  contentType: "VIDEO",
+  id: "war5ANHUpiA",
+  title: "Dru Can See Everything - SNL",
+  duration: "4:12",
+  image: {
+    ...decoratedAvatar,
+    renderer_context: {
+      command_context: {
+        on_tap: { payload: { browseId: "UCqFzWxSCi39LnW1JKFR3efg" } },
+      },
+    },
+  },
+  rows: [
+    { metadata_parts: [{ text: text("Saturday Night Live") }, { text: text("and Druski") }] },
+    { metadata_parts: [{ text: text("8.2M") }, { text: text("3w ago") }] },
+  ],
+});
+
 describe("parseViewCount", () => {
   it("expands the abbreviations YouTube renders", () => {
     expect(parseViewCount("4K views")).toBe(4000);
@@ -151,6 +174,13 @@ describe("parseViewCount", () => {
     expect(parseViewCount("the bootleg boy")).toBeUndefined();
     expect(parseViewCount("No views")).toBeUndefined();
     expect(parseViewCount(undefined)).toBeUndefined();
+  });
+
+  it("reads a bare count only when asked to", () => {
+    expect(parseViewCount("8.2M")).toBeUndefined();
+    expect(parseViewCount("8.2M", true)).toBe(8_200_000);
+    expect(parseViewCount("91", true)).toBe(91);
+    expect(parseViewCount("3w ago", true)).toBeUndefined();
   });
 });
 
@@ -178,6 +208,14 @@ describe("parseRelativeDate", () => {
     );
   });
 
+  it("reads the abbreviated units, telling months from minutes", () => {
+    expect(parseRelativeDate("20h ago", now)).toBe("2026-08-19T16:00:00.000Z");
+    expect(parseRelativeDate("3w ago", now)).toBe("2026-07-30T12:00:00.000Z");
+    expect(parseRelativeDate("5m ago", now)).toBe("2026-08-20T11:55:00.000Z");
+    expect(parseRelativeDate("1mo ago", now)).toBe("2026-07-21T12:00:00.000Z");
+    expect(parseRelativeDate("6y ago", now)).toBe("2020-08-21T12:00:00.000Z");
+  });
+
   it("yields nothing rather than guessing at unfamiliar text", () => {
     expect(parseRelativeDate("310K views", now)).toBeUndefined();
     expect(parseRelativeDate("il y a 3 heures", now)).toBeUndefined();
@@ -200,6 +238,26 @@ describe("getLockupStats", () => {
       views: 310_000,
       uploadDate: "2026-08-06T12:00:00.000Z",
     });
+  });
+
+  it("reads the abbreviated stats of a related video", () => {
+    expect(getLockupStats(relatedVideo, now)).toEqual({
+      views: 8_200_000,
+      uploadDate: "2026-07-30T12:00:00.000Z",
+    });
+  });
+
+  it("doesn't take a numeric channel name for a view count", () => {
+    const numericAuthor = lockup({
+      contentType: "VIDEO",
+      id: "x",
+      title: "y",
+      rows: [
+        { metadata_parts: [{ text: text("1975") }] },
+        { metadata_parts: [{ text: text("12K") }, { text: text("2d ago") }] },
+      ],
+    });
+    expect(getLockupStats(numericAuthor, now).views).toBe(12_000);
   });
 
   it("returns nothing when no row carries stats", () => {
@@ -241,6 +299,27 @@ describe("getLockupAuthor", () => {
       channelName: "the bootleg boy",
       channelApiId: "UC0fiLCwTmAukotCXYnqfj0A",
     });
+  });
+
+  it("takes the channel off the avatar when the name isn't linked", () => {
+    expect(getLockupAuthor(relatedVideo)).toEqual({
+      channelName: "Saturday Night Live",
+      channelApiId: "UCqFzWxSCi39LnW1JKFR3efg",
+    });
+  });
+
+  it("names a collaboration's lead channel, which has no single link", () => {
+    const collab = lockup({
+      contentType: "VIDEO",
+      id: "x",
+      title: "y",
+      image: avatarStack,
+      rows: [
+        { metadata_parts: [{ text: text("Saturday Night Live") }, { text: text("and Druski") }] },
+        { metadata_parts: [{ text: text("8.2M") }, { text: text("3w ago") }] },
+      ],
+    });
+    expect(getLockupAuthor(collab)).toEqual({ channelName: "Saturday Night Live" });
   });
 
   it("does not mistake a view-count row for the author", () => {

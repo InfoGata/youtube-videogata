@@ -22,7 +22,6 @@ import {
 import { SABR_DATA_KEY, SabrData, storage } from "./shared";
 
 type AccountItem = YTNodes.AccountItem;
-type CompactVideo = YTNodes.CompactVideo;
 
 const getDurationSeconds = (duration: any): number => {
   if (!duration) return 0;
@@ -296,19 +295,9 @@ const fetchVideoInnertube = async (apiId: string): Promise<Video> => {
   const videoDetails = videoInfo.primary_info;
   const channelInfo = videoInfo.secondary_info?.owner;
 
-  const relatedVideos = (videoInfo.watch_next_feed ?? [])
-    .filter((v): v is CompactVideo => v.type === "CompactVideo")
-    .map((v): Video => {
-      const vid = v as CompactVideo;
-      return {
-        apiId: vid.id,
-        title: vid.title.toString(),
-        duration: getDurationSeconds(vid.duration),
-        channelName: vid.author.name,
-        channelApiId: vid.author.id,
-        images: vid.thumbnails,
-      };
-    });
+  // The watch page's related videos come as lockups now; the CompactVideo
+  // nodes they replaced turn up only in older responses.
+  const relatedVideos = toVideos(videoInfo.watch_next_feed ?? []);
 
   // Build and store SABR data for the player
   if (videoInfo.streaming_data) {

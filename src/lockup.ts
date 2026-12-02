@@ -112,9 +112,24 @@ const VIEW_MULTIPLIERS: Record<string, number> = {
   b: 1e9,
 };
 
-/** `"4K views"` -> `4000`. Undefined for text that isn't a view count. */
-export const parseViewCount = (text?: string | null): number | undefined => {
-  const match = VIEW_COUNT_PATTERN.exec(text?.trim() ?? "");
+/** The watch page's related videos drop the word: just "8.2M" or "91". */
+const BARE_COUNT_PATTERN = /^([\d.,]+)\s*([KMB])?$/i;
+
+/**
+ * `"4K views"` -> `4000`. Undefined for text that isn't a view count.
+ *
+ * With `bare`, a count without "views" is accepted too. Only pass it when
+ * something else already marks the text as a stat (it shares a row with an
+ * upload date): on its own, "1975" could just as well be a channel name.
+ */
+export const parseViewCount = (
+  text?: string | null,
+  bare = false
+): number | undefined => {
+  const trimmed = text?.trim() ?? "";
+  const match =
+    VIEW_COUNT_PATTERN.exec(trimmed) ??
+    (bare ? BARE_COUNT_PATTERN.exec(trimmed) : null);
   if (!match) return undefined;
   const amount = Number(match[1].replace(/,/g, ""));
   if (!Number.isFinite(amount)) return undefined;
@@ -125,6 +140,22 @@ export const parseViewCount = (text?: string | null): number | undefined => {
 /** Also matches "Streamed 3 days ago" and "Premiered 2 weeks ago". */
 const RELATIVE_DATE_PATTERN =
   /(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago/i;
+
+/**
+ * The watch page's related videos abbreviate the unit: "20h ago", "3w ago",
+ * "3mo ago". `mo` is tried before `m` so months aren't read as minutes.
+ */
+const SHORT_RELATIVE_DATE_PATTERN = /(\d+)\s*(mo|[smhdwy])\s+ago/i;
+
+const SHORT_UNITS: Record<string, string> = {
+  s: "second",
+  m: "minute",
+  h: "hour",
+  d: "day",
+  w: "week",
+  mo: "month",
+  y: "year",
+};
 
 const RELATIVE_DATE_MS: Record<string, number> = {
   second: 1000,
@@ -145,9 +176,15 @@ export const parseRelativeDate = (
   text?: string | null,
   now: number = Date.now()
 ): string | undefined => {
-  const match = RELATIVE_DATE_PATTERN.exec(text?.trim() ?? "");
+  const trimmed = text?.trim() ?? "";
+  const long = RELATIVE_DATE_PATTERN.exec(trimmed);
+  const short = long ? null : SHORT_RELATIVE_DATE_PATTERN.exec(trimmed);
+  const match = long ?? short;
   if (!match) return undefined;
-  const unit = RELATIVE_DATE_MS[match[2].toLowerCase()];
+  const unitName = long
+    ? match[2].toLowerCase()
+    : SHORT_UNITS[match[2].toLowerCase()];
+  const unit = RELATIVE_DATE_MS[unitName];
   if (!unit) return undefined;
   return new Date(now - Number(match[1]) * unit).toISOString();
 };
@@ -167,12 +204,16 @@ export const getLockupStats = (
 ): LockupStats => {
   const stats: LockupStats = {};
   for (const row of lockup.metadata?.metadata?.metadata_rows ?? []) {
-    for (const part of row.metadata_parts ?? []) {
-      const text = part.text?.toString();
-      if (!text) continue;
-      stats.views ??= parseViewCount(text);
-      stats.uploadDate ??= parseRelativeDate(text, now);
+    const texts = (row.metadata_parts ?? [])
+      .map((part) => part.text?.toString())
+      .filter((text): text is string => !!text);
+    const rowDate = texts
+      .map((text) => parseRelativeDate(text, now))
+      .find((date) => date !== undefined);
+    for (const text of texts) {
+      stats.views ??= parseViewCount(text, rowDate !== undefined);
     }
+    stats.uploadDate ??= rowDate;
   }
   return stats;
 };
@@ -191,6 +232,38 @@ export interface LockupAuthor {
  * Returns nothing when no row qualifies, leaving the caller to fall back to a
  * channel it already knows about.
  */
+/**
+ * The channel the avatar beside the title opens. Only a single-channel
+ * `DecoratedAvatarView` taps through to a channel; a collaboration's stack
+ * opens a picker instead.
+ */
+const getAvatarChannelId = (lockup: LockupView): string | undefined => {
+  const image = lockup.metadata?.image;
+  if (!isNode<YTNodes.DecoratedAvatarView>(image, "DecoratedAvatarView"))
+    return undefined;
+  const browseId =
+    image.renderer_context?.command_context?.on_tap?.payload?.browseId;
+  return typeof browseId === "string" ? browseId : undefined;
+};
+
+const hasAvatar = (lockup: LockupView): boolean =>
+  isNode(lockup.metadata?.image, "DecoratedAvatarView") ||
+  isNode(lockup.metadata?.image, "AvatarStackView");
+
+/**
+ * Metadata rows differ by surface: on a playlist the first row is the author,
+ * on a channel page it's the view count (the author being implicit there). The
+ * author row is the one holding a single part that links to a channel, which
+ * distinguishes it without having to match localised "views"/"ago" strings.
+ *
+ * The watch page's related videos link no row: the channel is only on the
+ * avatar. A lockup with an avatar is attributed to someone, so its first row
+ * is the author, first part being the name (a collaboration adds "and …"
+ * parts after it, and has no single channel to link).
+ *
+ * Returns nothing when neither applies, leaving the caller to fall back to a
+ * channel it already knows about.
+ */
 export const getLockupAuthor = (lockup: LockupView): LockupAuthor => {
   const rows = lockup.metadata?.metadata?.metadata_rows ?? [];
   for (const row of rows) {
@@ -205,6 +278,13 @@ export const getLockupAuthor = (lockup: LockupView): LockupAuthor => {
       )
       .find((id): id is string => typeof id === "string");
     if (channelApiId) return { channelName, channelApiId };
+  }
+  if (hasAvatar(lockup)) {
+    const channelName = rows[0]?.metadata_parts?.[0]?.text?.toString();
+    if (channelName) {
+      const channelApiId = getAvatarChannelId(lockup);
+      return channelApiId ? { channelName, channelApiId } : { channelName };
+    }
   }
   return {};
 };
