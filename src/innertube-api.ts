@@ -593,6 +593,30 @@ export const getCommentRepliesInnertube = async (
   }
 };
 
+/**
+ * A channel url can name the channel by handle (`@name`), which the browse
+ * endpoint does not take: resolve it to the `UC...` id everything else uses.
+ * Handles are a page's address, so the answer is cached for the session.
+ */
+const resolvedHandles = new Map<string, string>();
+
+export const resolveChannelId = async (
+  youtube: Innertube,
+  apiId: string
+): Promise<string> => {
+  if (!apiId.startsWith("@")) return apiId;
+  const cached = resolvedHandles.get(apiId);
+  if (cached) return cached;
+
+  const endpoint = await youtube.resolveURL(
+    `https://www.youtube.com/${encodeURI(apiId)}`
+  );
+  const browseId = endpoint.payload?.browseId;
+  if (typeof browseId !== "string" || !browseId) return apiId;
+  resolvedHandles.set(apiId, browseId);
+  return browseId;
+};
+
 export const getChannelVideosInnertube = async (
   request: ChannelVideosRequest
 ): Promise<ChannelVideosResult> => {
@@ -608,14 +632,15 @@ export const getChannelVideosInnertube = async (
   }
 
   const youtube = await getInnertubeInstance();
-  const channel = await youtube.getChannel(request.apiId);
+  const channelId = await resolveChannelId(youtube, request.apiId);
+  const channel = await youtube.getChannel(channelId);
   const videosTab = await channel.getVideos();
 
   // A channel's own video tab omits the author from each lockup, so supply the
   // channel being browsed.
   const videos = toVideos(withVideoLockups(videosTab.videos, videosTab), {
     channelName: channel.metadata?.title,
-    channelApiId: request.apiId,
+    channelApiId: channelId,
   });
 
   const pageInfo: PageInfo = {
@@ -641,7 +666,8 @@ export const searchChannelVideosInnertube = async (
   }
 
   const youtube = await getInnertubeInstance();
-  const channel = await youtube.getChannel(request.apiId);
+  const channelId = await resolveChannelId(youtube, request.apiId);
+  const channel = await youtube.getChannel(channelId);
   // Not every channel exposes a search tab.
   if (!channel.has_search) {
     return emptyResult;
@@ -653,7 +679,7 @@ export const searchChannelVideosInnertube = async (
   // the channel being searched.
   const videos = toVideos(withVideoLockups(results.videos, results), {
     channelName: channel.metadata?.title,
-    channelApiId: request.apiId,
+    channelApiId: channelId,
   });
 
   const pageInfo: PageInfo = {

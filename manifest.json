@@ -20,5 +20,31 @@
     "https://www.youtube.com/*",
     "https://youtube.com/*",
     "https://m.youtube.com/*"
+  ],
+  "redirects": [
+    {
+      "pattern": "https://{*.}?youtube.com/watch?{*&}?v=:videoId([\\w\\-]+){&*}?",
+      "path": "/videos/:videoId"
+    },
+    {
+      "pattern": "https://{*.}?youtube.com/:kind(shorts|live|embed)/:videoId([\\w\\-]+){/*}?",
+      "path": "/videos/:videoId"
+    },
+    {
+      "pattern": "https://youtu.be/:videoId([\\w\\-]+)",
+      "path": "/videos/:videoId"
+    },
+    {
+      "pattern": "https://{*.}?youtube.com/playlist?{*&}?list=:listId([\\w\\-]+){&*}?",
+      "path": "/playlists/:listId"
+    },
+    {
+      "pattern": "https://{*.}?youtube.com/channel/:channelId([\\w\\-]+){/*}?",
+      "path": "/channels/:channelId"
+    },
+    {
+      "pattern": "https://{*.}?youtube.com/@:handle{/*}?",
+      "path": "/channels/@:handle"
+    }
   ]
 }
