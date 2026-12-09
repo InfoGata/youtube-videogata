@@ -802,6 +802,10 @@ describe('Innertube API', () => {
       expect(result.playlist).toBeDefined();
       expect(result.playlist).toHaveProperty('name', 'Test Playlist');
       expect(result.playlist).toHaveProperty('apiId', 'test-playlist');
+      expect(result.playlist).toHaveProperty(
+        'originalUrl',
+        'https://www.youtube.com/playlist?list=test-playlist'
+      );
       expect(result.playlist?.images).toBeDefined();
     });
 

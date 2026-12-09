@@ -21,6 +21,7 @@ import {
 } from "./lockup";
 import {
   getYoutubeChannelUrl,
+  getYoutubePlaylistUrl,
   SABR_DATA_KEY,
   SabrData,
   storage,
@@ -819,6 +820,7 @@ export const getPlaylistVideosInnertube = async (
     name: feed.info.title ?? "",
     apiId: request.apiId,
     images: feed.info.thumbnails ?? [],
+    originalUrl: getYoutubePlaylistUrl(request.apiId),
   };
 
   return {
