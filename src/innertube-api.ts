@@ -19,7 +19,12 @@ import {
   parseRelativeDate,
   parseViewCount,
 } from "./lockup";
-import { SABR_DATA_KEY, SabrData, storage } from "./shared";
+import {
+  getYoutubeChannelUrl,
+  SABR_DATA_KEY,
+  SabrData,
+  storage,
+} from "./shared";
 
 type AccountItem = YTNodes.AccountItem;
 
@@ -651,7 +656,28 @@ export const getChannelVideosInnertube = async (
   return {
     items: videos,
     pageInfo,
+    channel: {
+      name: channel.metadata?.title ?? "",
+      apiId: channelId,
+      images: channel.metadata?.avatar ?? [],
+      originalUrl: getChannelUrl(channel.metadata?.vanity_channel_url, channelId),
+    },
   };
+};
+
+// The vanity url is the channel's handle (youtube.com/@name), served as http.
+// Channels without one fall back to the /channel/<id> url.
+const getChannelUrl = (vanityUrl: string | undefined, channelId: string) => {
+  if (vanityUrl) {
+    try {
+      const url = new URL(vanityUrl);
+      url.protocol = "https:";
+      return url.toString();
+    } catch {
+      // Not a url: fall through to the id.
+    }
+  }
+  return getYoutubeChannelUrl(channelId);
 };
 
 export const searchChannelVideosInnertube = async (

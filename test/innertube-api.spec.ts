@@ -231,7 +231,10 @@ vi.mock('youtubei.js', () => {
             ]
           }),
           has_search: true,
-          metadata: { title: 'Channel Author' },
+          metadata: {
+            title: 'Channel Author',
+            vanity_channel_url: 'http://www.youtube.com/@channelauthor',
+          },
           search: vi.fn().mockImplementation((query: string) =>
             Promise.resolve({
               videos: [
@@ -728,6 +731,16 @@ describe('Innertube API', () => {
       expect(result.pageInfo).toBeDefined();
       expect(result.pageInfo).toHaveProperty('resultsPerPage', 2);
       expect(result.pageInfo).toHaveProperty('offset', 0);
+    });
+
+    it("should link to the channel's page on youtube", async () => {
+      const result = await getChannelVideosInnertube({ apiId: 'test-channel-id' });
+
+      expect(result.channel).toMatchObject({
+        name: 'Channel Author',
+        apiId: 'test-channel-id',
+        originalUrl: 'https://www.youtube.com/@channelauthor',
+      });
     });
   });
 
