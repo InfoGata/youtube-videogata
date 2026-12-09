@@ -324,3 +324,35 @@ export const lockupToPlaylistInfo = (
     images: getLockupImages(lockup),
   };
 };
+
+export const isShortsLockupView = (
+  node: YTNode
+): node is YTNodes.ShortsLockupView => isNode(node, "ShortsLockupView");
+
+/**
+ * A channel's Shorts tab lists `ShortsLockupView`s: no author, no duration, and
+ * the title and views as overlay text. The node's own thumbnail usually comes
+ * back empty; the tap endpoint carries the frame the player opens on.
+ */
+export const shortsLockupToVideo = (
+  lockup: YTNodes.ShortsLockupView,
+  fallback: LockupAuthor = {}
+): Video | null => {
+  const payload = lockup.on_tap_endpoint?.payload ?? {};
+  const apiId: string | undefined =
+    typeof payload.videoId === "string"
+      ? payload.videoId
+      : lockup.entity_id?.replace(/^shorts-shelf-item-/, "");
+  if (!apiId) return null;
+  const images: ImageInfo[] = lockup.thumbnail?.length
+    ? lockup.thumbnail
+    : (payload.thumbnail?.thumbnails ?? []);
+  return {
+    apiId,
+    title: lockup.overlay_metadata?.primary_text?.toString() ?? "",
+    channelName: fallback.channelName,
+    channelApiId: fallback.channelApiId,
+    images,
+    views: parseViewCount(lockup.overlay_metadata?.secondary_text?.toString()),
+  };
+};

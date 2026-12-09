@@ -13,11 +13,13 @@ import type { Types } from "youtubei.js";
 import { buildSabrFormat } from "googlevideo/utils";
 import {
   isLockupView,
+  isShortsLockupView,
   LockupAuthor,
   lockupToPlaylistInfo,
   lockupToVideo,
   parseRelativeDate,
   parseViewCount,
+  shortsLockupToVideo,
 } from "./lockup";
 import {
   getYoutubeChannelUrl,
@@ -99,6 +101,7 @@ const toVideos = (
   return nodes
     .map((node): Video | null => {
       if (isLockupView(node)) return lockupToVideo(node, fallback);
+      if (isShortsLockupView(node)) return shortsLockupToVideo(node, fallback);
       const legacy = asLegacyVideo(node);
       if (!legacy) return null;
       return {
@@ -143,6 +146,17 @@ const toPlaylistInfos = (nodes: Helpers.YTNode[]): PlaylistInfo[] =>
       return null;
     })
     .filter((playlist): playlist is PlaylistInfo => playlist !== null);
+
+/** Deduplicated by id, like toVideos. */
+const uniquePlaylists = (playlists: PlaylistInfo[]): PlaylistInfo[] => {
+  const seen = new Set<string>();
+  return playlists.filter((playlist) => {
+    if (!playlist.apiId) return true;
+    if (seen.has(playlist.apiId)) return false;
+    seen.add(playlist.apiId);
+    return true;
+  });
+};
 
 Platform.shim.eval = async (
   data: Types.BuildScriptResult,
@@ -623,6 +637,139 @@ export const resolveChannelId = async (
   return browseId;
 };
 
+/**
+ * The channel tabs that list videos or playlists, by the last segment of the
+ * tab's url. Home, Posts, Shows, Store and the like hold other kinds of
+ * content and are left out.
+ */
+const CHANNEL_TABS = new Set([
+  "videos",
+  "shorts",
+  "streams",
+  "podcasts",
+  "releases",
+  "courses",
+  "playlists",
+]);
+const DEFAULT_CHANNEL_TAB = "videos";
+
+const getChannelTabs = (channel: YT.Channel): ChannelTab[] =>
+  (channel.page?.contents_memo?.getType(YTNodes.Tab) ?? [])
+    .map((tab) => ({
+      id: tab.endpoint?.metadata?.url?.split("/").pop() ?? "",
+      name: tab.title?.toString() ?? "",
+    }))
+    .filter((tab) => CHANNEL_TABS.has(tab.id) && tab.name);
+
+/**
+ * A feed's next page. The header (the channel's About panel) holds a
+ * continuation item of its own, which is not the list's.
+ */
+const getFeedContinuation = (feed: {
+  memo?: Helpers.Memo;
+  page?: { header_memo?: Helpers.Memo };
+}): string | undefined => {
+  const header: Helpers.YTNode[] =
+    feed.page?.header_memo?.getType(YTNodes.ContinuationItem) ?? [];
+  const body = (feed.memo?.getType(YTNodes.ContinuationItem) ?? []).filter(
+    (item) => !header.includes(item)
+  );
+  return getContinuationToken(body[0]);
+};
+
+/**
+ * What `PageInfo.nextPage` carries for a channel's list. A continuation page
+ * lists the channel's videos without naming the channel, and fetching the
+ * channel again just for its name would double every page's requests, so it
+ * travels with the token.
+ */
+interface ChannelPageToken {
+  continuation: string;
+  channelName?: string;
+  channelApiId?: string;
+}
+
+const encodeChannelPageToken = (token: ChannelPageToken): string =>
+  JSON.stringify(token);
+
+const decodeChannelPageToken = (
+  nextPage: string
+): ChannelPageToken | undefined => {
+  try {
+    const token = JSON.parse(nextPage);
+    return typeof token?.continuation === "string" ? token : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const getChannelContinuation = async (
+  youtube: Innertube,
+  continuation: string
+): Promise<Mixins.Feed<IBrowseResponse>> => {
+  const response = await youtube.actions.execute("/browse", {
+    continuation,
+    parse: true,
+  });
+  return new Mixins.Feed(youtube.actions, response, true);
+};
+
+interface ChannelListPage {
+  items: Video[];
+  playlists: PlaylistInfo[];
+  pageInfo: PageInfo;
+}
+
+/**
+ * One page of a channel's tab or search results. A tab holds either videos
+ * (Videos, Shorts, Live) or playlists (Playlists, Podcasts, Releases), so both
+ * are read off every page.
+ */
+const toChannelListPage = (
+  feed: Mixins.Feed<IBrowseResponse>,
+  channel: LockupAuthor,
+  offset: number
+): ChannelListPage => {
+  // A channel's own pages omit the author from each lockup, so supply the
+  // channel being browsed.
+  const items = toVideos(withVideoLockups(feed.videos ?? [], feed), channel);
+  const playlists = uniquePlaylists(
+    toPlaylistInfos([
+      ...(feed.playlists ?? []),
+      ...(feed.memo?.getType(YTNodes.LockupView) ?? []),
+    ])
+  );
+  const continuation = getFeedContinuation(feed);
+  return {
+    items,
+    playlists,
+    pageInfo: {
+      resultsPerPage: items.length + playlists.length,
+      offset,
+      nextPage: continuation
+        ? encodeChannelPageToken({ continuation, ...channel })
+        : undefined,
+    },
+  };
+};
+
+/** A later page, from the token an earlier one handed out. */
+const getChannelListContinuation = async (
+  pageInfo: PageInfo | undefined
+): Promise<ChannelListPage | undefined> => {
+  const token = pageInfo?.nextPage
+    ? decodeChannelPageToken(pageInfo.nextPage)
+    : undefined;
+  if (!token) return undefined;
+  const youtube = await getInnertubeInstance();
+  const feed = await getChannelContinuation(youtube, token.continuation);
+  return toChannelListPage(
+    feed,
+    { channelName: token.channelName, channelApiId: token.channelApiId },
+    pageInfo?.offset ?? 0
+  );
+};
+
 export const getChannelVideosInnertube = async (
   request: ChannelVideosRequest
 ): Promise<ChannelVideosResult> => {
@@ -637,26 +784,35 @@ export const getChannelVideosInnertube = async (
     };
   }
 
+  // The tabs and the channel only come with the first page: the app keeps
+  // them while paging.
+  const continued = await getChannelListContinuation(request.pageInfo);
+  if (continued) {
+    return { ...continued, tab: request.tab };
+  }
+
   const youtube = await getInnertubeInstance();
   const channelId = await resolveChannelId(youtube, request.apiId);
   const channel = await youtube.getChannel(channelId);
-  const videosTab = await channel.getVideos();
+  const tabs = getChannelTabs(channel);
+  const tabIds = tabs.map((tab) => tab.id);
+  const tab = [request.tab, DEFAULT_CHANNEL_TAB, tabIds[0]].find(
+    (id): id is string => !!id && tabIds.includes(id)
+  );
+  // A channel with none of the listed tabs (a topic channel, say) still has
+  // its home page, which lists videos.
+  const feed = tab ? await channel.getTabByURL(tab) : channel;
 
-  // A channel's own video tab omits the author from each lockup, so supply the
-  // channel being browsed.
-  const videos = toVideos(withVideoLockups(videosTab.videos, videosTab), {
-    channelName: channel.metadata?.title,
-    channelApiId: channelId,
-  });
-
-  const pageInfo: PageInfo = {
-    resultsPerPage: videos.length,
-    offset: 0,
-  };
+  const page = toChannelListPage(
+    feed,
+    { channelName: channel.metadata?.title, channelApiId: channelId },
+    0
+  );
 
   return {
-    items: videos,
-    pageInfo,
+    ...page,
+    tabs,
+    tab,
     channel: {
       name: channel.metadata?.title ?? "",
       apiId: channelId,
@@ -692,6 +848,11 @@ export const searchChannelVideosInnertube = async (
     return emptyResult;
   }
 
+  const continued = await getChannelListContinuation(request.pageInfo);
+  if (continued) {
+    return { items: continued.items, pageInfo: continued.pageInfo };
+  }
+
   const youtube = await getInnertubeInstance();
   const channelId = await resolveChannelId(youtube, request.apiId);
   const channel = await youtube.getChannel(channelId);
@@ -701,22 +862,15 @@ export const searchChannelVideosInnertube = async (
   }
 
   const results = await channel.search(request.query);
-
-  // Results from within a channel omit the author from each lockup, so supply
-  // the channel being searched.
-  const videos = toVideos(withVideoLockups(results.videos, results), {
-    channelName: channel.metadata?.title,
-    channelApiId: channelId,
-  });
-
-  const pageInfo: PageInfo = {
-    resultsPerPage: videos.length,
-    offset: 0,
-  };
+  const page = toChannelListPage(
+    results,
+    { channelName: channel.metadata?.title, channelApiId: channelId },
+    0
+  );
 
   return {
-    items: videos,
-    pageInfo,
+    items: page.items,
+    pageInfo: page.pageInfo,
   };
 };
 

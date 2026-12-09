@@ -39,6 +39,34 @@ vi.mock('youtubei.js', () => {
   // filterType/firstOfType can match on identity like youtubei.js does.
   const CommentThreadNode = { name: 'CommentThread' };
   const ContinuationItemNode = { name: 'ContinuationItem' };
+  const TabNode = { name: 'Tab' };
+
+  /** A parser memo: nodes looked up by their class. */
+  const mockMemo = (entries: [any, any[]][]) => {
+    const map = new Map(entries);
+    return { getType: (type: any) => map.get(type) ?? [] };
+  };
+
+  const mockTab = (url: string, title: string) => ({
+    title: { toString: () => title },
+    endpoint: { metadata: { url: `/@channelauthor/${url}` } },
+  });
+
+  const mockShort = (id: string, title: string) => ({
+    type: 'ShortsLockupView',
+    entity_id: `shorts-shelf-item-${id}`,
+    thumbnail: [],
+    on_tap_endpoint: {
+      payload: {
+        videoId: id,
+        thumbnail: { thumbnails: [{ url: `${id}.jpg` }] },
+      },
+    },
+    overlay_metadata: {
+      primary_text: { toString: () => title },
+      secondary_text: { toString: () => '1.2K views' },
+    },
+  });
 
   const mockObserved = (items: any[]) => {
     const array: any = [...items];
@@ -74,6 +102,64 @@ vi.mock('youtubei.js', () => {
       ? { sub_threads: mockObserved([mockContinuation(replies.token)]) }
       : undefined,
   });
+
+  // The header (the channel's About panel) holds a continuation of its own,
+  // which must not be taken for the list's.
+  const headerContinuation = { endpoint: { payload: { token: 'header-token' } } };
+
+  /** A channel tab's page: its lockups and, optionally, the next page. */
+  const mockChannelFeed = (
+    content: { videos?: any[]; playlists?: any[] },
+    continuation?: string
+  ) => ({
+    ...content,
+    memo: mockMemo([
+      [
+        ContinuationItemNode,
+        [
+          headerContinuation,
+          ...(continuation ? [mockContinuation(continuation)] : []),
+        ],
+      ],
+    ]),
+    page: {
+      header_memo: mockMemo([[ContinuationItemNode, [headerContinuation]]]),
+    },
+  });
+
+  const mockChannelTabs: Record<string, any> = {
+    videos: mockChannelFeed(
+      {
+        videos: [
+          {
+            id: 'channel-video-1',
+            title: { toString: () => 'Channel Video 1' },
+            duration: { seconds: 360 },
+            author: { name: 'Channel Author', id: 'channel-author-1' },
+            thumbnails: [{ url: 'channel-video.jpg' }]
+          },
+          {
+            id: 'channel-video-2',
+            title: { toString: () => 'Channel Video 2' },
+            duration: { seconds: 480 },
+            author: { name: 'Channel Author', id: 'channel-author-1' },
+            thumbnails: [{ url: 'channel-video2.jpg' }]
+          }
+        ],
+      },
+      'channel-videos-token'
+    ),
+    shorts: mockChannelFeed({ videos: [mockShort('short-1', 'Short 1')] }),
+    playlists: mockChannelFeed({
+      playlists: [
+        {
+          id: 'channel-playlist-1',
+          title: { toString: () => 'Channel Playlist 1' },
+          thumbnails: [{ url: 'channel-playlist.jpg' }],
+        },
+      ],
+    }),
+  };
 
   const mockCommentsContinuation = (continuation: string) => {
     const isReplies = continuation.startsWith('reply');
@@ -136,6 +222,11 @@ vi.mock('youtubei.js', () => {
           execute: vi.fn().mockImplementation((endpoint: string, args: any) => {
             if (endpoint === '/next' && args?.continuation) {
               return Promise.resolve(mockCommentsContinuation(args.continuation));
+            }
+            if (endpoint === '/browse' && args?.continuation) {
+              return Promise.resolve(
+                mockChannelFeed({ videos: [mockShort('short-2', 'Short 2')] })
+              );
             }
             return Promise.resolve({ data: 'mock-player-response' });
           }),
@@ -212,24 +303,23 @@ vi.mock('youtubei.js', () => {
           },
         }),
         getChannel: vi.fn().mockResolvedValue({
-          getVideos: vi.fn().mockResolvedValue({
-            videos: [
-              {
-                id: 'channel-video-1',
-                title: { toString: () => 'Channel Video 1' },
-                duration: { seconds: 360 },
-                author: { name: 'Channel Author', id: 'channel-author-1' },
-                thumbnails: [{ url: 'channel-video.jpg' }]
-              },
-              {
-                id: 'channel-video-2',
-                title: { toString: () => 'Channel Video 2' },
-                duration: { seconds: 480 },
-                author: { name: 'Channel Author', id: 'channel-author-1' },
-                thumbnails: [{ url: 'channel-video2.jpg' }]
-              }
-            ]
-          }),
+          page: {
+            contents_memo: mockMemo([
+              [
+                TabNode,
+                [
+                  mockTab('featured', 'Home'),
+                  mockTab('videos', 'Videos'),
+                  mockTab('shorts', 'Shorts'),
+                  mockTab('playlists', 'Playlists'),
+                  mockTab('posts', 'Posts'),
+                ],
+              ],
+            ]),
+          },
+          getTabByURL: vi.fn().mockImplementation((url: string) =>
+            Promise.resolve(mockChannelTabs[url])
+          ),
           has_search: true,
           metadata: {
             title: 'Channel Author',
@@ -304,7 +394,14 @@ vi.mock('youtubei.js', () => {
         })
       })
     },
-    Mixins: {},
+    Mixins: {
+      // A continuation page: the response, parsed.
+      Feed: class {
+        constructor(_actions: unknown, response: object) {
+          Object.assign(this, response);
+        }
+      },
+    },
     IBrowseResponse: {},
     YTNodes: {
       AccountItem: {},
@@ -316,6 +413,7 @@ vi.mock('youtubei.js', () => {
       PlaylistPanelVideo: {},
       ReelItem: {},
       ShortsLockupView: {},
+      Tab: TabNode,
       WatchCardCompactVideo: {}
     }
   };
@@ -741,6 +839,96 @@ describe('Innertube API', () => {
         apiId: 'test-channel-id',
         originalUrl: 'https://www.youtube.com/@channelauthor',
       });
+    });
+
+    it('should list the tabs that hold videos or playlists', async () => {
+      const result = await getChannelVideosInnertube({ apiId: 'test-channel-id' });
+
+      expect(result.tabs).toEqual([
+        { id: 'videos', name: 'Videos' },
+        { id: 'shorts', name: 'Shorts' },
+        { id: 'playlists', name: 'Playlists' },
+      ]);
+      expect(result.tab).toBe('videos');
+    });
+
+    it('should hand out the list continuation, not the header one', async () => {
+      const result = await getChannelVideosInnertube({ apiId: 'test-channel-id' });
+
+      expect(JSON.parse(result.pageInfo!.nextPage!)).toEqual({
+        continuation: 'channel-videos-token',
+        channelName: 'Channel Author',
+        channelApiId: 'test-channel-id',
+      });
+    });
+
+    it('should list shorts on the shorts tab', async () => {
+      const result = await getChannelVideosInnertube({
+        apiId: 'test-channel-id',
+        tab: 'shorts',
+      });
+
+      expect(result.tab).toBe('shorts');
+      expect(result.items).toEqual([
+        {
+          apiId: 'short-1',
+          title: 'Short 1',
+          channelName: 'Channel Author',
+          channelApiId: 'test-channel-id',
+          images: [{ url: 'short-1.jpg' }],
+          views: 1200,
+        },
+      ]);
+      expect(result.pageInfo?.nextPage).toBeUndefined();
+    });
+
+    it('should list playlists on the playlists tab', async () => {
+      const result = await getChannelVideosInnertube({
+        apiId: 'test-channel-id',
+        tab: 'playlists',
+      });
+
+      expect(result.items).toEqual([]);
+      expect(result.playlists).toEqual([
+        {
+          apiId: 'channel-playlist-1',
+          name: 'Channel Playlist 1',
+          images: [{ url: 'channel-playlist.jpg' }],
+        },
+      ]);
+      expect(result.pageInfo).toHaveProperty('resultsPerPage', 1);
+    });
+
+    it('should fall back to the videos tab for an unknown tab', async () => {
+      const result = await getChannelVideosInnertube({
+        apiId: 'test-channel-id',
+        tab: 'posts',
+      });
+
+      expect(result.tab).toBe('videos');
+      expect(result.items.length).toBe(2);
+    });
+
+    it('should get the next page from the continuation', async () => {
+      const first = await getChannelVideosInnertube({ apiId: 'test-channel-id' });
+      const result = await getChannelVideosInnertube({
+        apiId: 'test-channel-id',
+        tab: 'videos',
+        pageInfo: { ...first.pageInfo!, offset: 2 },
+      });
+
+      expect(result.tab).toBe('videos');
+      expect(result.tabs).toBeUndefined();
+      expect(result.items).toMatchObject([
+        {
+          apiId: 'short-2',
+          // Carried by the token: a continuation page doesn't name the channel.
+          channelName: 'Channel Author',
+          channelApiId: 'test-channel-id',
+        },
+      ]);
+      expect(result.pageInfo).toMatchObject({ offset: 2, resultsPerPage: 1 });
+      expect(result.pageInfo?.nextPage).toBeUndefined();
     });
   });
 
